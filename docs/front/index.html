@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Dynamic Thread Pool 「动态线程池」</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 20px; background-color: #f4f6f9; color: #333; }
+        .container { max-width: 1200px; margin: auto; background: #fff; padding: 30px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1); border-radius: 8px; }
+        h1 { text-align: center; color: #2c3e50; margin-bottom: 30px; }
+
+        /* 按钮样式优化 */
+        .btn-group { margin-bottom: 20px; text-align: right; }
+        button { background-color: #3498db; color: white; padding: 10px 18px; border: none; border-radius: 4px; cursor: pointer; transition: background 0.3s; font-size: 14px; }
+        button:hover { background-color: #2980b9; }
+        button.stop { background-color: #e74c3c; }
+        button.stop:hover { background-color: #c0392b; }
+        button.edit { background-color: #f39c12; padding: 6px 12px; }
+        button.edit:hover { background-color: #d68910; }
+
+        /* 表格样式优化 */
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+        th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid #ddd; }
+        th { background-color: #f8f9fa; color: #555; font-weight: 600; }
+        tr:hover { background-color: #f1f1f1; }
+
+        .loader { display: none; text-align: center; margin: 20px; color: #666; }
+
+        /* 模态框样式 */
+        .modal { display: none; position: fixed; z-index: 999; left: 0; top: 0; width: 100%; height: 100%; overflow: auto; background-color: rgba(0,0,0,0.5); }
+        .modal-content { background-color: #fff; margin: 10% auto; padding: 30px; border-radius: 8px; width: 90%; max-width: 500px; box-shadow: 0 5px 15px rgba(0,0,0,0.3); position: relative; animation: slideDown 0.3s; }
+        @keyframes slideDown { from { top: -50px; opacity: 0; } to { top: 0; opacity: 1; } }
+
+        .close { color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer; line-height: 20px; }
+        .close:hover { color: #333; }
+
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 8px; font-weight: 600; color: #444; }
+        input[type="text"], input[type="number"] { width: 100%; padding: 10px; margin: 0; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; font-size: 14px; }
+        input[readonly] { background-color: #e9ecef; color: #6c757d; cursor: not-allowed; }
+
+        .modal-footer { text-align: right; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Dynamic Thread Pool Dashboard</h1>
+
+    <div class="btn-group">
+        <button id="autoRefreshBtn">开启自动刷新 (3s)</button>
+        <button id="stopAutoRefreshBtn" class="stop" style="display:none;">停止刷新</button>
+    </div>
+
+    <div class="loader">正在加载数据...</div>
+
+    <table id="threadPoolList">
+        <thead>
+        <tr>
+            <th>应用名称</th>
+            <th>线程池名称</th>
+            <th>核心线程数</th>
+            <th>最大线程数</th>
+            <th>活跃线程</th>
+            <th>当前池大小</th>
+            <th>队列类型</th>
+            <th>队列任务数</th>
+            <th>剩余容量</th>
+            <th>操作</th>
+        </tr>
+        </thead>
+        <tbody>
+        </tbody>
+    </table>
+</div>
+
+<div id="myModal" class="modal">
+    <div class="modal-content">
+        <span class="close">&times;</span>
+        <h2>修改线程池配置</h2>
+        <form id="configForm">
+            <div class="form-group">
+                <label for="appName">应用名称 (App Name):</label>
+                <input type="text" id="appName" name="appName" readonly>
+            </div>
+            <div class="form-group">
+                <label for="threadPoolName">线程池名称 (Pool Name):</label>
+                <input type="text" id="threadPoolName" name="threadPoolName" readonly>
+            </div>
+            <div class="form-group">
+                <label for="corePoolSize">核心线程数 (Core Size):</label>
+                <input type="number" id="corePoolSize" name="corePoolSize">
+            </div>
+            <div class="form-group">
+                <label for="maximumPoolSize">最大线程数 (Max Size):</label>
+                <input type="number" id="maximumPoolSize" name="maximumPoolSize">
+            </div>
+            <div class="modal-footer">
+                <button type="button" onclick="updateConfig()">确认修改</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+    // 定义后端接口的基础路径
+    const BASE_URL = 'http://localhost:8089/api/v1/dynamic/thread/pool/';
+
+    document.addEventListener('DOMContentLoaded', function() {
+        var loader = document.querySelector('.loader');
+        var tbody = document.querySelector('#threadPoolList tbody');
+
+        var autoRefreshInterval;
+        var autoRefreshBtn = document.getElementById('autoRefreshBtn');
+        var stopAutoRefreshBtn = document.getElementById('stopAutoRefreshBtn');
+
+        // 初始加载
+        fetchThreadPoolList();
+
+        autoRefreshBtn.addEventListener('click', function() {
+            if (!autoRefreshInterval) {
+                autoRefreshInterval = setInterval(fetchThreadPoolList, 3000);
+                autoRefreshBtn.style.display = 'none';
+                stopAutoRefreshBtn.style.display = 'inline-block';
+            }
+        });
+
+        stopAutoRefreshBtn.addEventListener('click', function() {
+            if (autoRefreshInterval) {
+                clearInterval(autoRefreshInterval);
+                autoRefreshInterval = null;
+                autoRefreshBtn.style.display = 'inline-block';
+                stopAutoRefreshBtn.style.display = 'none';
+            }
+        });
+
+        function fetchThreadPoolList() {
+            // 如果是自动刷新，不显示 loading，避免闪烁
+            if(!autoRefreshInterval) loader.style.display = 'block';
+
+            var xhr = new XMLHttpRequest();
+            // 对应 Controller: queryThreadPoolList
+            xhr.open('GET', BASE_URL + 'query_thread_pool_list', true);
+            xhr.onload = function() {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    var response = JSON.parse(xhr.responseText);
+                    // 对应 Response 结构: code, info, data
+                    if (response.code === "0000" && Array.isArray(response.data)) {
+                        var html = '';
+                        response.data.forEach(function(item) {
+                            html += '<tr>';
+                            html += '<td>' + item.appName + '</td>';
+                            html += '<td>' + item.threadPoolName + '</td>';
+                            html += '<td>' + item.corePoolSize + '</td>';
+                            html += '<td>' + item.maximumPoolSize + '</td>';
+                            html += '<td>' + item.activeCount + '</td>';
+                            html += '<td>' + item.poolSize + '</td>';
+                            html += '<td>' + item.queueType + '</td>';
+                            html += '<td>' + item.queueSize + '</td>';
+                            html += '<td>' + item.remainingCapacity + '</td>';
+                            // 按钮传递 appName 和 threadPoolName 以及当前的 core/max 作为兜底数据
+                            html += `<td><button class="edit" onclick="openModal('${item.appName}', '${item.threadPoolName}', ${item.corePoolSize}, ${item.maximumPoolSize})">修改</button></td>`;
+                            html += '</tr>';
+                        });
+                        tbody.innerHTML = html;
+                    } else {
+                        console.error('Data format error:', response);
+                    }
+                } else {
+                    console.error('Request failed status:', xhr.status);
+                }
+                loader.style.display = 'none';
+            };
+            xhr.onerror = function() {
+                console.error('Network error');
+                loader.style.display = 'none';
+            };
+            xhr.send();
+        }
+    });
+
+    // 模态框逻辑
+    var modal = document.getElementById("myModal");
+    var span = document.getElementsByClassName("close")[0];
+
+    span.onclick = function() { modal.style.display = "none"; }
+    window.onclick = function(event) { if (event.target == modal) modal.style.display = "none"; }
+
+    // 打开模态框，接收参数：应用名，线程池名，当前核心数(兜底)，当前最大数(兜底)
+    function openModal(appName, threadPoolName, currentCore, currentMax) {
+        // 先填充表单的基本信息
+        document.getElementById('appName').value = appName;
+        document.getElementById('threadPoolName').value = threadPoolName;
+
+        // 默认先填入当前列表展示的值，防止接口查询失败时显示空白
+        document.getElementById('corePoolSize').value = currentCore;
+        document.getElementById('maximumPoolSize').value = currentMax;
+
+        modal.style.display = "block";
+
+        // 尝试从 Nacos 获取最新的配置 (对应 Controller: queryThreadPoolConfig)
+        // 注意：如果你的 Java 代码还没修复 parseObject 的 Bug，这一步可能会失败，但不影响弹窗显示
+        var xhr = new XMLHttpRequest();
+        var url = `${BASE_URL}query_thread_pool_config?appName=${appName}&threadPoolName=${threadPoolName}`;
+
+        xhr.open('GET', url, true);
+        xhr.onload = function() {
+            if (xhr.status >= 200 && xhr.status < 300) {
+                var response = JSON.parse(xhr.responseText);
+                if (response.code === "0000" && response.data) {
+                    // 如果成功获取到独立配置，更新输入框
+                    document.getElementById('corePoolSize').value = response.data.corePoolSize;
+                    document.getElementById('maximumPoolSize').value = response.data.maximumPoolSize;
+                }
+            } else {
+                console.warn("无法获取最新配置，使用当前运行值");
+            }
+        };
+        xhr.send();
+    }
+
+    // 提交更新
+    function updateConfig() {
+        var appName = document.getElementById('appName').value;
+        var threadPoolName = document.getElementById('threadPoolName').value;
+        var corePoolSize = document.getElementById('corePoolSize').value;
+        var maximumPoolSize = document.getElementById('maximumPoolSize').value;
+
+        // 构建请求体，必须包含 appName 和 threadPoolName
+        var requestBody = {
+            appName: appName,
+            threadPoolName: threadPoolName,
+            corePoolSize: parseInt(corePoolSize, 10),
+            maximumPoolSize: parseInt(maximumPoolSize, 10)
+        };
+
+        var xhr = new XMLHttpRequest();
+        // 对应 Controller: updateThreadPoolConfig
+        xhr.open('POST', BASE_URL + 'update_thread_pool_config', true);
+        xhr.setRequestHeader('Content-Type', 'application/json');
+
+        xhr.onload = function() {
+            if (xhr.status >= 200 && xhr.status < 300) {
+                var response = JSON.parse(xhr.responseText);
+                if (response.code === "0000") {
+                    alert('修改成功！Nacos 配置已推送。');
+                    modal.style.display = "none";
+                    // 稍微延迟一下刷新，给 Nacos 推送和客户端消费一点时间
+                    setTimeout(function() {
+                        // 这里刷新的是列表，能看到 activeCount 等变化，但配置参数变化取决于客户端是否消费成功
+                        document.querySelector('#threadPoolList tbody').innerHTML = '';
+                        // 重新触发列表加载（需要暴露 fetch 方法或简单重载页面）
+                        location.reload();
+                    }, 1000);
+                } else {
+                    alert('修改失败: ' + response.info);
+                }
+            } else {
+                alert('请求失败，状态码: ' + xhr.status);
+            }
+        };
+        xhr.onerror = function() {
+            alert('网络请求错误');
+        };
+        xhr.send(JSON.stringify(requestBody));
+    }
+</script>
+</body>
+</html>
